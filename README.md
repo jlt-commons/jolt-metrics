@@ -147,9 +147,10 @@ directory covers its contents.
 Inside a git repository, files git ignores are left out, whether through
 `.gitignore`, `.git/info/exclude` or global excludes. Tracked files always
 count. `--no-gitignore` turns this off; `--no-git` doesn't, since it only skips
-history. Outside a repository, or without git, every file is read. Nothing else
-is excluded by default, so tracked vendored and generated code counts until you
-exclude it.
+history. Outside a repository, or without git, every file is read. The one
+other thing left out is the work directory `jolt build` writes next to a binary
+(`<out>.build/`, holding a `flat.ss`), which is generated Scheme. Otherwise
+tracked vendored and generated code counts until you exclude it.
 
 An excluded Clojure file is still read for what it refers to, so vendored code
 that calls one of your functions keeps it off the unused lists, but it gets no
