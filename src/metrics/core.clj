@@ -22,6 +22,7 @@
             [metrics.thresholds :as thresholds]
             [metrics.callgraph :as callgraph]
             [metrics.ignore :as ignore]
+            [clojure.string :as str]
             [jolt.fs :as fs]))
 
 (defn- average
@@ -442,16 +443,29 @@
   ([file-sources opts]
    (analyze-loaded (map (fn [[p s]] [p (constantly s)]) file-sources) opts)))
 
+(defn- jolt-build-output?
+  "Is a path relative to root inside the work directory jolt build leaves next to
+  a binary: one named <out>.build that holds the flat.ss it writes?  Its Scheme
+  is generated, often hundreds of megabytes of it, and none of it is the
+  project's.  A build under target/ is not something git always ignores."
+  [root rel]
+  (let [dirs (butlast (str/split rel #"/"))]
+    (boolean (some #(and (str/ends-with? (peek %) ".build")
+                         (fs/regular-file? (paths/prefixed root (str (str/join "/" %) "/flat.ss"))))
+                   (rest (reductions conj [] dirs))))))
+
 (defn analyze-dir
   "Analyze every source file of a language we know under a directory, leaving out
   those :exclude globs match, those :ignored lists (paths relative to dir, as
-  metrics.git/ignored gives them) and directories named like one, such as a
-  checkout called deps.clj; other opts as for analyze-files.  What the excluded
-  files and the project's clj-kondo and task configs refer to still counts as
-  a use (see metrics.references), but what :ignored lists isn't read at all."
+  metrics.git/ignored gives them), jolt build work directories and directories
+  named like a source file, such as a checkout called deps.clj; other opts as for
+  analyze-files.  What the excluded files and the project's clj-kondo and task
+  configs refer to still counts as a use (see metrics.references), but what
+  :ignored lists, and build output, isn't read at all."
   ([dir] (analyze-dir dir nil))
   ([dir {:keys [exclude ignored] :as opts}]
-   (let [ignored? #(paths/ignored? ignored (paths/relative dir %))
+   (let [ignored? #(let [rel (paths/relative dir %)]
+                     (or (paths/ignored? ignored rel) (jolt-build-output? dir rel)))
          excluded? #(paths/excluded? exclude (paths/relative dir %))
          sources (->> (language/globs)
                       (mapcat #(fs/glob dir %))

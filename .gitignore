@@ -11,6 +11,7 @@
 
 # build output
 .target/
+/target/
 /jolt-metrics
 /jolt-metrics.exe
 /jolt-metrics.build/

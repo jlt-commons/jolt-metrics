@@ -162,3 +162,16 @@
       (is (= [] errors))
       (is (= #{"a.clj" "deps.clj/b.clj"}
              (set (map #(subs (:path %) (inc (count dir))) files)))))))
+
+(deftest a-jolt-build-directory-is-not-source
+  (let [dir (str (fs/create-temp-dir))]
+    (fs/create-dirs (str dir "/target/app.build"))
+    (fs/create-dirs (str dir "/lib.build"))
+    (spit (str dir "/a.clj") "(ns a)")
+    (spit (str dir "/target/app.build/flat.ss") "(define (f x) x)")
+    (spit (str dir "/target/app.build/app-0.ss") "(define (g x) x)")
+    (spit (str dir "/lib.build/c.clj") "(ns c)")
+    (let [{:keys [files]} (core/analyze-dir dir)]
+      (testing "jolt build's work directory holds generated Scheme, not the project's"
+        (is (= #{"a.clj" "lib.build/c.clj"}
+               (set (map #(subs (:path %) (inc (count dir))) files))))))))
