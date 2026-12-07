@@ -222,11 +222,20 @@
   (let [tail (rest form)]
     (split-arities (if (symbol? (first tail)) (rest tail) tail))))
 
+(def ^:private fixed-arity-methods
+  "Methods whose arities clojure.lang.IFn fixes: a fn-like type implements
+  each one its callers use, so their parameters are not the author's choice."
+  '#{invoke applyTo})
+
 (defn- method-units
-  "The units of method forms (m [x] ...) or (m ([x] ...) ...), named owner/m."
+  "The units of method forms (m [x] ...) or (m ([x] ...) ...), named owner/m.
+  The first parameter is the instance, which no refactoring can take away, so
+  it is not counted."
   [owner forms]
   (for [m forms :when (and (seq? m) (symbol? (first m)))]
-    (unit (str owner "/" (first m)) :method m (split-arities (rest m)))))
+    (-> (unit (str owner "/" (first m)) :method m (split-arities (rest m)))
+        (update :params #(max 0 (dec %)))
+        (cond-> (contains? fixed-arity-methods (first m)) (assoc :fixed-arity true)))))
 
 (defn- extend-protocol-units
   "extend-protocol alternates a type with the methods it gets."
@@ -667,7 +676,7 @@
   [f]
   (let [body (:body f)
         tokens (reduce halstead* {:operators [] :operands []} body)]
-    (assoc (select-keys f [:name :kind :line :column :params :param-vectors :body :private :helpers])
+    (assoc (select-keys f [:name :kind :line :column :params :fixed-arity :param-vectors :body :private :helpers])
            :self-refs (get (mentions/symbol-counts [(:form f)]) (:name f) 0)
            :lloc (reduce + 0 (map form-count body))
            :decision-kinds (mapcat decision-kinds body)

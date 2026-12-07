@@ -51,7 +51,7 @@
   {:cyclomatic (:cyclomatic f)
    :cognitive (:cognitive f)
    :nesting (:nesting f)
-   :params (:params f)
+   :params (when-not (:fixed-arity f) (:params f))
    :lines (get-in f [:locs :sloc])
    :maintainability (:maintainability-index-without-comments f)
    :fan-in (:fan-in f)

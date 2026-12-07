@@ -69,6 +69,21 @@
     (is (= :warning (band-of (queue (with-params 7)) "f" :params)))
     (is (= :critical (band-of (queue (with-params 8)) "f" :params)))))
 
+(defn- method-with-params
+  "A deftype method m taking the instance and n more parameters."
+  [m n]
+  (let [ps (str/join " " (map #(str "p" %) (range n)))]
+    (str "(deftype T [] P (" m " [this " ps "] [" ps "]))")))
+
+(deftest a-method-receiver-is-not-a-parameter
+  (is (= :warning (band-of (queue (method-with-params "m" 7)) "T/m" :params)))
+  (is (= :critical (band-of (queue (method-with-params "m" 8)) "T/m" :params))))
+
+(deftest ifn-arities-are-not-the-authors-choice
+  ;; clojure.lang.IFn fixes invoke's arities, so a fn-like type has to
+  ;; implement every one its callers use
+  (is (nil? (band-of (queue (method-with-params "invoke" 9)) "T/invoke" :params))))
+
 (defn- with-lines
   "A function of exactly n source lines."
   [n]
