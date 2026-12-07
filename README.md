@@ -310,6 +310,10 @@ since clj-kondo may need it for rules of its own.
 | File dependencies | > 19 | > 39 | [Checkstyle](https://checkstyle.org/checks/metrics/classfanoutcomplexity.html) and PMD use 20 for classes; ast-metrics uses 20 and 40 |
 | Hotspot risk (at least 3 changes) | >= 0.5 | >= 0.8 | no published standard; these are our choice |
 
+A method's parameters don't count its first, the instance. The `invoke` and
+`applyTo` methods of a fn-like type have no parameter limit, since
+`clojure.lang.IFn` fixes their arities.
+
 These are the defaults (see [Thresholds](#thresholds)). The function length
 limit sits between the Clojure style guide and general-purpose tools: in the
 Clojure projects we measured, the guide's 10 lines flags a quarter of all

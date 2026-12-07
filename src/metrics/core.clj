@@ -96,7 +96,7 @@
         cc (cyclomatic/complexity (:decision-kinds f))
         {:keys [end-line locs]} (unit-lines f scanned)]
     (merge
-     (select-keys f [:kind :line :lloc :params :self-refs :param-vectors :body])
+     (select-keys f [:kind :line :lloc :params :fixed-arity :self-refs :param-vectors :body])
      {:name (str (:name f))
       :end-line end-line
       :private (boolean (:private f))}
