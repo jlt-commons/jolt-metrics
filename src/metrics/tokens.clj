@@ -54,7 +54,7 @@
       (contains? fn-forms h)
       (concat (when (symbol? (second form)) [(second form)])
               (mapcat bound-symbols (arity-params (fn-tail (rest form)))))
-      (= 'letfn h)
+      (and (= 'letfn h) (vector? (second form)))
       (mapcat #(when (seq? %)
                  (cons (first %) (mapcat bound-symbols (arity-params (rest %)))))
               (second form))

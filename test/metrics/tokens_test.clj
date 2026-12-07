@@ -34,6 +34,12 @@
   (is (= ["(" "try" "(" "f" ")" "(" "catch" "Exception" "$0" "$0" ")" ")"]
          (t/code-tokens [] '((try (f) (catch Exception e e)))))))
 
+(deftest a-list-headed-by-letfn-without-bindings-is-data
+  ;; a case clause such as (letfn letfn*) lists symbols; it binds nothing
+  (is (= ["[" "$0" "]" "(" "case" "$0" "(" "letfn" "letfn*" ")" "1" ")"]
+         (t/code-tokens '[[h]] '((case h (letfn letfn*) 1)))))
+  (is (some? (first-function "(defn f [h] (case h (letfn letfn*) 1 2))"))))
+
 (deftest names-that-are-not-bound-stay-as-written
   (is (= ["(" "str/join" "xs" ")"] (t/code-tokens [] '((str/join xs))))))
 
