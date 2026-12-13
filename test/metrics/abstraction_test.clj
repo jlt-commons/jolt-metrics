@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [metrics.abstraction :as ab]
             [metrics.egraph :as eg]
+            [metrics.grammar :as grammar]
             [metrics.scheme.reader :as scheme]))
 
 (defn- unit [n params & forms]
@@ -148,22 +149,23 @@
         sym (fn [s] (some #(when (= #{[[:sym s]]} (eg/nodes g %)) %) (eg/class-ids g)))
         p [[:list 3] [:class (sym "f")] [:var 0] [[:list 2] [:class (sym "h")] [:var 0]]]
         ctx (assoc (#'ab/context g {}) :opts ab/defaults)
-        taken (set (#'ab/consumed ctx p x))]
+        taken (set (#'ab/consumed ctx {:binder-vars #{}} p x))]
     (is (contains? taken (eg/find g ha)))
     (is (not (contains? taken (eg/find g hb))))))
 
 (deftest sites-are-the-uses-still-left
   ;; the inner shape is taken up inside the outer one in a, b and c, so what
-  ;; is left of it is in d and e alone
+  ;; is left of it is in d, e and f alone.  Two uses of a shape this full of
+  ;; what the code always holds would carry too few bits to pay for a function
   (let [inner '(inner :k 1 2 3 4 5 6)
         outer (list 'outer 1 2 3 4 5 6 7 inner)
         units (concat (for [n ["a" "b" "c"]] (unit n '[] outer))
-                      (for [n ["d" "e"]] (unit n '[] inner)))
+                      (for [n ["d" "e" "f"]] (unit n '[] inner)))
         found (ab/opportunities units {:min-size 6})
         o (first (filter #(= inner (:pattern %)) found))]
     (is (some? o))
-    (is (= 2 (:uses o)))
-    (is (= #{"d" "e"} (set (map :name (:sites o)))))))
+    (is (= 3 (:uses o)))
+    (is (= #{"d" "e" "f"} (set (map :name (:sites o)))))))
 
 (deftest a-regex-in-a-pattern-reads-back-as-edn
   ;; edn has no regex literal, and the EDN report prints patterns as they are
@@ -200,3 +202,58 @@
     (is (= (with-redefs [ab/candidate-classes everything] (ab/opportunities units {:min-size 4}))
            (ab/opportunities units {:min-size 4})))
     (is (seq (ab/opportunities units {:min-size 4})))))
+
+(deftest the-grammar-counts-what-a-label-says-where-it-stands
+  (let [gr (grammar/fit (map #(ab/encode '#{x y} %)
+                            ['(let [x 1] x) '(let [y 2] y) '(h [3 4] 5)]))
+        child (:child gr)]
+    (testing "a label every node of its place holds says nothing"
+      (is (zero? (child [:list 1 [:vec 2]]))))
+    (testing "a rarer label says more"
+      (is (< (child [:list 0 [:sym "let"]]) (child [:list 0 [:sym "h"]]))))
+    (testing "locals are one label, whatever their names"
+      (is (contains? child [:list 2 [:local]]))
+      (is (not-any? #(= :local (first (nth % 2))) (remove #(= [:local] (nth % 2)) (keys child)))))
+    (is (pos? (:per-node gr)))))
+
+(deftest a-shape-the-code-is-full-of-saves-less
+  ;; both patterns have eight nodes, one parameter and three uses, so counted in
+  ;; nodes they would tie; but the code is full of (assoc _ :a 1 ...), so the
+  ;; assoc shape carries fewer bits than the widget shape
+  (let [filler (for [i (range 12)] (unit (str "f" i) '[x] '(assoc x :a 1) '(assoc x :b 2)))
+        uses (for [[n v] [["a" 'p] ["b" 'q] ["c" 'r]]]
+               (unit n [v] (list 'assoc v :a 1 :b 2 :c 3)
+                     (list 'render-widget v :frame 7 :glyph "q" :tint 9)))
+        found (ab/opportunities (concat filler uses) {:min-size 6})
+        saving (into {} (map (juxt (comp first :pattern) :saving)) found)]
+    (is (= 'render-widget (first (:pattern (first found)))))
+    (is (contains? saving 'assoc))
+    (is (< (saving 'assoc) (saving 'render-widget)))))
+
+(deftest saving-is-what-the-uses-save-less-choosing-the-function-and-its-definition
+  ;; dotnet-metrics' worked example: 4 × (40 − log2 (1024 / 4)) − (40 + 4 × 2)
+  (is (== 80.0 (ab/saving {:bits 40.0 :kind-nodes 1024 :per-node 2.0 :arity 1} 4)))
+  (is (neg? (ab/saving {:bits 10.0 :kind-nodes 1024 :per-node 2.0 :arity 4} 2))
+      "two small uses don't pay"))
+
+(deftest a-parameter-never-needs-a-local-the-pattern-binds
+  ;; ?c would be (inc v), [w] and {:k u}: code over the let's own local, which
+  ;; no caller could pass in
+  (let [units [(unit "a" '[] '(let [v (load-it :store 1)] (save-it :store v (inc v) :fast)))
+               (unit "b" '[] '(let [w (load-it :store 2)] (save-it :store w [w] :fast)))
+               (unit "c" '[] '(let [u (load-it :store 3)] (save-it :store u {:k u} :fast)))]]
+    (is (not-any? #(= '(let [?a (load-it :store ?b)] (save-it :store ?a ?c :fast)) (:pattern %))
+                  (ab/opportunities units {:min-size 6})))))
+
+(deftest overlapping-matches-of-a-pattern-count-once
+  ;; in (w (w (w x))) the doubled shape matches twice, sharing the middle w:
+  ;; only one of them can become a call
+  (let [w (fn [x] (list 'wrap-it :frame 7 :glyph "q" x))
+        units (concat (for [n ["a" "b" "c"]] (unit n '[x] (w (w (w 'x)))))
+                      (for [i (range 30)]
+                        (unit (str "f" i) '[] (list 'other (keyword (str "k" i)) i (str i)))))
+        doubled (w (w '?a))
+        found (ab/opportunities units {:min-size 4})]
+    (is (= [(w '?a) 9] ((juxt :pattern :uses) (first found))) "every link, once")
+    (doseq [o found :when (= doubled (:pattern o))]
+      (is (<= (:uses o) 3)))))

@@ -61,7 +61,7 @@
   (let [{:keys [exit out]} (cli/run ["src" "--format" "json" "--no-git"])
         data (clojure.data.json/read-str out)]
     (is (= 0 exit))
-    (is (= 1 (get data "schema_version")))
+    (is (= 2 (get data "schema_version")))
     (is (nil? (get data "hotspots")))))
 
 (deftest html-output-is-a-page

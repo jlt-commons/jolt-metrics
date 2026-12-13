@@ -13,7 +13,7 @@
              "lints" "errors" "files" "dependencies" "since_baseline"} (set (keys r))))
     (is (nil? (get r "since_baseline")))
     (is (= "jolt-metrics" (get r "tool")))
-    (is (= 1 (get r "schema_version")))
+    (is (= 2 (get r "schema_version")))
     (is (= ["a.clj"] (map #(get % "path") (get r "files"))))
     (is (= "a" (get-in r ["files" 0 "namespace"])))))
 
