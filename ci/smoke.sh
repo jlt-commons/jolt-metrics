@@ -18,7 +18,7 @@ grep -q "^## Unusual changes" "$out/report.md" || fail "no unusual changes: git 
 echo "smoke: Markdown report, with git history"
 
 "$bin" "$dir" "$out/report.json" > /dev/null || fail "the JSON report failed"
-grep -q '"schema_version":1' "$out/report.json" || fail "no JSON report"
+grep -q '"schema_version":2' "$out/report.json" || fail "no JSON report"
 echo "smoke: JSON report"
 
 # the page inlines resources/metrics/html, which the binary has to carry
