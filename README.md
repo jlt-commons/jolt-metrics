@@ -478,8 +478,8 @@ anti-unification](https://arxiv.org/abs/2212.04596), POPL 2023):
 3. Each pattern is matched over the e-graph to count its uses and scored as
    Stitch does (Bowers et al., [Top-down synthesis for library
    learning](https://arxiv.org/abs/2211.16605), POPL 2023): each use saves the
-   pattern's size minus a two-node call, and the new definition costs the
-   pattern plus a node per parameter plus three. Patterns are taken greedily,
+   pattern minus a call, and the new definition costs the pattern plus a node
+   per parameter plus three. Patterns are taken greedily,
    most saving first, and the code each one covers is used up, so its
    generalizations and pieces don't reappear as separate entries.
 
@@ -492,8 +492,23 @@ together, so a pattern with several uses very likely has some pair compared.
 Strings keep their text here, unlike in compression, because an extracted
 function would need a differing string as a parameter.
 
-Savings count syntax nodes and are a lower bound: nodes only a rewrite created
-count for nothing, so patterns are shown as written. Tests are skipped, and the
+Savings are counted in bits, after Allamanis and Sutton, [Mining idioms from
+source code](https://arxiv.org/abs/1404.0417) (FSE 2014), and Allamanis et al.,
+[Mining semantic loop idioms](https://doi.org/10.1109/TSE.2018.2832048) (TSE
+2018): an idiom is worth naming when it says something, not merely when it is
+frequent. A grammar is fitted to the code analyzed: how likely each label
+(`let`, a keyword, a vector of two) is as a given child of a list, vector, map
+or set. Each node of a pattern counts the bits that grammar gives it where it
+stands, so syntax the grammar all but dictates, and shapes the project is full
+of, like `(assoc ?a :a 1 :b 2)` in code that assocs `:a` everywhere, weigh
+little next to code built on the project's own names. A call to the new
+function costs the choice of it among the nodes of its kind, and a parameter
+the bits an average node carries. The grammar conditions on the parent's kind,
+not its head: conditioned on the head, a function called only at a pattern's
+uses would make its own arguments certain, and the pattern would carry nothing.
+
+Savings are a lower bound: nodes only a rewrite created count for nothing, so
+patterns are shown as written. Tests are skipped, and the
 best 50 are kept.
 
 On clojure-lsp's 1435 definitions the search takes about 5 seconds, most of the
@@ -509,7 +524,7 @@ detail and imports, which EDN keeps. On this repository it's about 10 KB to
 EDN's 130 KB.
 
 ```json
-{"tool": "jolt-metrics", "schema_version": 1,
+{"tool": "jolt-metrics", "schema_version": 2,
  "summary": {...}, "findings": [...], "hotspots": [...], "duplicates": [...],
  "abstractions": [...],
  "thresholds": {...}, "cleanup": {...}, "lints": [...],
@@ -519,14 +534,14 @@ EDN's 130 KB.
 
 | Key | Holds |
 |---|---|
-| `schema_version` | 1; it goes up when a key is removed or changes meaning |
+| `schema_version` | 2; it goes up when a key is removed or changes meaning (2: an abstraction's `saving` is in bits, not syntax nodes) |
 | `summary` | `critical`, `warnings`, `files`, `files_not_analyzed`, `loc`, `sloc`, `cloc`, `functions`, `cyclomatic_total`, `cyclomatic_avg`, `cognitive_total`, `maintainability_avg`, `instability_avg`, `entropy_avg`, `redundancy_avg`, `duplicates` (how many pairs), `abstractions` (how many; `null` under `--no-abstractions`), `lints` (how many) |
 | `findings` | the whole queue, worst first and never capped by `--top`: `rank`, `severity`, `kind`, `name`, `path`, `line`, `end_line`, `changes`, `score`, `metrics`, `violations` (`rule`, `value`, `limit`, `band`), `actions` |
 | `hotspots` | `path`, `changes`, `complexity`, `risk`; `null` under `--no-git` |
 | `unusual_changes` | `commits` (how many were checked) and `changes`, most unusual first: `commit`, `date`, `subject`, `delta` (bits), `z`, `files`; `null` under `--no-git` |
 | `unusual_files` | `path`, `surprisal` (bits a word), `z`, `words`, most surprising first |
 | `duplicates` | `distance`, and `a` and `b`, each `path`, `name`, `line`, `end_line`; closest first |
-| `abstractions` | `pattern` (as Clojure text), `size`, `arity`, `uses`, `saving`, and `sites`, each `path`, `name`, `line`; most saving first; `null` under `--no-abstractions` |
+| `abstractions` | `pattern` (as Clojure text), `size`, `arity`, `uses`, `saving` (in bits), and `sites`, each `path`, `name`, `line`; most saving first; `null` under `--no-abstractions` |
 | `thresholds` | the limits the report used, as in [Thresholds](#thresholds), keys in snake_case: `cyclomatic`, ..., `file_lines`, `hotspot` (`warning`, `critical`, `min_changes`), `unusual` (`z`), `duplicates` (`max_distance`, `min_tokens`), `abstractions` (`min_size`, `max_arity`) |
 | `cleanup` | `unused_requires` (`path`, `lib`, `alias`, `refers`), `unused_private` and `unreferenced_public` (`path`, `name`, `line`) |
 | `lints` | `path`, `line`, `column`, `rule`, `level`, `message`, in source order; ignored findings and rules that are `:off` left out |

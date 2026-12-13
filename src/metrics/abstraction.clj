@@ -31,8 +31,14 @@
     3. Each pattern is matched back over the e-graph to count its uses, and
        scored as Stitch does (Bowers, Olausson, Wong, Grand, Tenenbaum, Ellis
        and Solar-Lezama, Top-down synthesis for library learning, POPL 2023):
-       each use saves the pattern's size less a call, and the definition
-       costs the pattern, its parameters and a little overhead.
+       each use saves the pattern less a call, and the definition costs the
+       pattern, its parameters and a little overhead.  What a pattern weighs
+       is counted in bits, after Allamanis and Sutton (Mining idioms from
+       source code, FSE 2014) and Allamanis, Barr, Bird, Devanbu, Marron and
+       Sutton (Mining semantic loop idioms, TSE 2018): a node counts by how
+       unlikely the code's own grammar makes it where it stands, so syntax
+       the grammar all but dictates, and shapes the code is full of, are
+       worth little next to the ones that say something.
 
   Comparing every pair of classes is quadratic, so pairs are only made inside
   a bucket of classes with the same operator and head, sorted by a sketch of
@@ -270,7 +276,7 @@
             r)))))
 
 (defn- context [g opts]
-  {:g g :ex (eg/extraction g) :sizes (atom {}) :memo (atom {})
+  {:g g :ex (eg/extraction g) :sizes (atom {}) :memo (atom {}) :bits (atom {})
    :beam (:beam opts (:beam defaults))
    :depth (:depth opts (:depth defaults))})
 
@@ -284,6 +290,107 @@
   "The most specific patterns classes a and b share, rooted in a node."
   [g a b opts]
   (anti-unify* (context g opts) a b))
+
+;; --- information -------------------------------------------------------------
+
+(defn- label-of
+  "A term node's label as the grammar counts it: every local is one label, its
+  name meaning nothing outside the definition that binds it."
+  [l]
+  (if (= :local (first l)) [:local] l))
+
+(defn- log2 [x]
+  (/ (Math/log (double x)) (Math/log 2.0)))
+
+(defn- tally [m k]
+  (assoc! m k (inc (get m k 0))))
+
+(defn- count-term
+  "The counts with term t and everything under it added: each node by its kind
+  and by its label, and each child by its parent's kind, its slot and its
+  label.  The counts are transients, [nodes labels places filled]."
+  [[nodes labels places filled] t]
+  (let [l (label-of (first t))
+        k (first l)
+        acc [(tally nodes k) (tally labels l) places filled]]
+    (reduce-kv (fn [[nodes labels places filled] i kid]
+                 (count-term [nodes labels (tally places [k i])
+                              (tally filled [k i (label-of (first kid))])]
+                             kid))
+               acc (vec (rest t)))))
+
+(defn grammar
+  "The code's own grammar, as Allamanis and Sutton's idiom mining starts from,
+  fitted to terms: how many bits a label carries as child i of a node of kind
+  k, {:child {[k i label] bits}}; how many it carries given only its kind,
+  {:own {label bits}}; how many nodes of each kind there are, {:nodes {kind
+  n}}; and the bits a child carries on average, :per-node.  A label the
+  grammar all but dictates where it stands, as the vector after a let, carries
+  next to nothing."
+  [terms]
+  (let [[nodes labels places filled]
+        (map persistent! (reduce count-term (repeatedly 4 #(transient {})) terms))
+        bits (fn [[[k i] n]] (log2 (/ (double (places [k i])) n)))
+        child (into {} (map (fn [[key :as e]] [key (bits e)])) filled)
+        weight (reduce + 0 (vals filled))]
+    {:child child
+     :own (into {} (map (fn [[l n]] [l (log2 (/ (double (nodes (first l))) n))])) labels)
+     :nodes nodes
+     :per-node (if (pos? weight)
+                 (/ (reduce + 0.0 (map (fn [[key n]] (* n (child key))) filled)) weight)
+                 0.0)}))
+
+(defn- bits-at
+  "The bits of label l as child i of a node of kind k."
+  [gr k i l]
+  (get (:child gr) [k i (label-of l)] 0.0))
+
+(defn- best-node [{:keys [g ex]} id]
+  (second (get ex (eg/find g id))))
+
+(declare inner-bits)
+
+(defn- class-bits
+  "The bits of class id's cheapest form standing as child i of a node of kind
+  k: its own label there, unless only a rewrite made it, and all under it."
+  [{:keys [g gr] :as ctx} k i id]
+  (let [id (eg/find g id)
+        n (best-node ctx id)]
+    (+ (if (eg/source-node? g id n) (bits-at gr k i (first n)) 0.0)
+       (inner-bits ctx id))))
+
+(defn- inner-bits
+  "The bits of everything under the root of class id's cheapest form."
+  [{:keys [g bits] :as ctx} id]
+  (let [id (eg/find g id)]
+    (or (get @bits id)
+        (let [n (best-node ctx id)
+              b (reduce + 0.0 (map-indexed #(class-bits ctx (ffirst n) %1 %2) (subvec n 1)))]
+          (swap! bits assoc id b)
+          b))))
+
+(declare below-bits)
+
+(defn- pattern-bits-at
+  "The bits of pattern p as child i of a node of kind k: variables are free, a
+  class kept whole counts all of its cheapest form, and a node only a rewrite
+  made counts nothing for itself, as it counts nothing for the pattern's size."
+  [ctx k i p]
+  (case (first p)
+    (:hole :var) 0.0
+    :class (class-bits ctx k i (second p))
+    (+ (if (::derived (meta p)) 0.0 (bits-at (:gr ctx) k i (first p)))
+       (below-bits ctx p))))
+
+(defn- below-bits [ctx p]
+  (reduce + 0.0 (map-indexed #(pattern-bits-at ctx (ffirst p) %1 %2) (rest p))))
+
+(defn- pattern-bits
+  "The bits of a pattern's concrete nodes: its root by its label's kind alone,
+  the rest where they stand."
+  [ctx p]
+  (+ (if (::derived (meta p)) 0.0 (get (:own (:gr ctx)) (label-of (first p)) 0.0))
+     (below-bits ctx p)))
 
 ;; --- patterns as forms -------------------------------------------------------
 
@@ -475,13 +582,17 @@
 
 ;; --- scoring -----------------------------------------------------------------
 
-(defn utility
-  "What extracting a pattern of size nodes and arity parameters, used uses
-  times, saves: each use becomes a call of two nodes, its arguments staying;
-  the definition costs the pattern, a node per parameter and three more for
-  defn, its name and its parameter vector."
-  [size arity uses]
-  (- (* uses (- size 2)) (+ size arity 3)))
+(defn saving
+  "What extracting a pattern used uses times saves, in bits.  The pattern is
+  {:bits :arity :kind-nodes :per-node}: what its concrete nodes carry, how
+  many parameters it takes, how many nodes of its root's kind the code holds,
+  and what a node carries on average.  Each use becomes the choice of the new
+  function among the nodes of its kind, its arguments staying; the definition
+  costs the pattern and, as Stitch counts it, a node per parameter and three
+  more for defn, its name and its parameter vector."
+  [{:keys [bits arity kind-nodes per-node]} uses]
+  (- (* uses (- bits (log2 (/ (double (max kind-nodes uses)) uses))))
+     (+ bits (* (+ arity 3) per-node))))
 
 (defn- site [units u]
   (select-keys (nth units u) [:path :name :line]))
@@ -533,17 +644,20 @@
       (let [form (pattern-form ctx p)
             arity (count (remove (binders form) (variables form)))]
         (when (and (not (malformed? form)) (<= arity (:max-arity opts)))
-          {:pattern form :size size :arity arity :key key})))))
+          {:pattern form :size size :arity arity :key key
+           :bits (pattern-bits ctx p)
+           :kind-nodes (get (:nodes (:gr ctx)) (ffirst p) 1)
+           :per-node (:per-node (:gr ctx))})))))
 
 (defn- scored
   "A pattern with the classes it matches and the code each match takes up, or
   nil if it is not worth naming."
   [{:keys [g] :as ctx} p]
-  (when-let [{:keys [size arity key] :as o} (shape ctx p)]
+  (when-let [{:keys [key] :as o} (shape ctx p)]
     (let [matched (filter #(and (pos? (eg/occurrences g %)) (seq (match g p % {})))
                           (candidate-classes ctx p key))
           uses (reduce + 0 (map #(eg/occurrences g %) matched))]
-      (when (and (>= uses 2) (pos? (utility size arity uses)))
+      (when (and (>= uses 2) (pos? (saving o uses)))
         (assoc (dissoc o :key)
                :matched (vec matched)
                :consumed (into {} (map (fn [m] [m (consumed ctx p m)])) matched))))))
@@ -569,9 +683,9 @@
   [g spent o]
   (let [live (filter #(pos? (left g spent %)) (:matched o))
         uses (reduce + 0 (map #(left g spent %) live))
-        saving (utility (:size o) (:arity o) uses)]
-    (when (and (>= uses 2) (pos? saving))
-      (assoc o :uses uses :saving saving :live live
+        saved (saving o uses)]
+    (when (and (>= uses 2) (pos? saved))
+      (assoc o :uses uses :saving saved :live live
              :live-units (vec (mapcat #(live-units g spent %) live))))))
 
 (defn- spend
@@ -623,16 +737,19 @@
          (pmap (fn [chunk] (doall (mapcat (fn [[a b]] (anti-unify* ctx a b)) chunk)))
                (partition-all chunk-size pairs))))
 
+(defn- unit-terms
+  "Every unit's body forms as terms, each with its unit's index: [[i term] ...]."
+  [units]
+  (vec (for [[i u] (map-indexed vector units)
+             :let [locals (into (tokens/locals (:body u))
+                                (mapcat tokens/bound-symbols (:param-vectors u)))]
+             form (:body u)]
+         [i (encode locals form)])))
+
 (defn- unit-graph
   "The e-graph of every unit's body, each form counted and noted as in its unit."
-  [units]
-  (reduce-kv
-   (fn [g i u]
-     (let [locals (into (tokens/locals (:body u)) (mapcat tokens/bound-symbols (:param-vectors u)))]
-       (reduce (fn [g form] (first (eg/add-term g (encode locals form) i)))
-               g (:body u))))
-   eg/empty-graph
-   (vec units)))
+  [terms]
+  (reduce (fn [g [i t]] (first (eg/add-term g t i))) eg/empty-graph terms))
 
 (defn opportunities
   "The abstractions worth extracting from units, most saving first.  A unit is
@@ -641,8 +758,9 @@
   [units opts]
   (let [opts (merge defaults opts)
         units (vec units)
-        g (saturate (unit-graph units) opts)
-        ctx (context g opts)
+        terms (unit-terms units)
+        g (saturate (unit-graph terms) opts)
+        ctx (assoc (context g opts) :gr (grammar (map second terms)))
         ids (filter #(and (pos? (eg/occurrences g %))
                           (>= (class-size ctx %) (:min-size opts)))
                     (eg/class-ids g))

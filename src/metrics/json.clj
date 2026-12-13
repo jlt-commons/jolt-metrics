@@ -7,8 +7,9 @@
             [metrics.thresholds :as thresholds]))
 
 (def schema-version
-  "Bumped whenever a key is removed or changes meaning."
-  1)
+  "Bumped whenever a key is removed or changes meaning.  2: an abstraction's
+  saving is in bits, not syntax nodes."
+  2)
 
 (defn- clean-number
   "A number JSON can carry: integers as they are, others rounded to 3 decimals,

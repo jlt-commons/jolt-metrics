@@ -55,8 +55,10 @@ forms ──► lint.clj ──► ignore.clj (scanner's markers drop lints/queu
   one-pass memoized `extraction`. `metrics.abstraction` encodes forms as terms
   (strings keep their text, unlike tokens), saturates with sugar-undoing rules
   (`->`, `->>`, `when`, `when-not`, `if-not`, nil else), anti-unifies bucketed
-  sorted-neighbourhood pairs (babble), scores with Stitch's `utility` and picks
-  greedily, spending the code each pick covers. Locals are always variables;
+  sorted-neighbourhood pairs (babble), scores with Stitch's `saving` counted in
+  bits (each node by how unlikely a grammar fitted to the code makes it as child
+  i of its parent's kind, after Allamanis' idiom mining) and picks greedily,
+  spending the code each pick covers. Locals are always variables;
   binders aren't parameters; derived nodes weigh 0 so patterns show as written.
   It is the slowest pass (about 5s on clojure-lsp): profile before adding work,
   and keep the output deterministic under `pmap`.
