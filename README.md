@@ -481,7 +481,10 @@ anti-unification](https://arxiv.org/abs/2212.04596), POPL 2023):
    pattern minus a call, and the new definition costs the pattern plus a node
    per parameter plus three. Patterns are taken greedily,
    most saving first, and the code each one covers is used up, so its
-   generalizations and pieces don't reappear as separate entries.
+   generalizations and pieces don't reappear as separate entries. Matches of
+   one pattern that overlap, as in a chain of it, count once, and a use whose
+   parameter would be code over a local the pattern binds isn't counted: no
+   caller could pass it in.
 
 Comparing every pair of e-classes is quadratic, so only classes with the same
 operator and head are compared, each against its next 8 neighbours in a sort by

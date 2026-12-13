@@ -49,6 +49,7 @@
   (:require [clojure.edn :as edn]
             [clojure.set :as set]
             [metrics.egraph :as eg]
+            [metrics.grammar :as grammar]
             [metrics.tokens :as tokens]))
 
 (def defaults
@@ -293,58 +294,6 @@
 
 ;; --- information -------------------------------------------------------------
 
-(defn- label-of
-  "A term node's label as the grammar counts it: every local is one label, its
-  name meaning nothing outside the definition that binds it."
-  [l]
-  (if (= :local (first l)) [:local] l))
-
-(defn- log2 [x]
-  (/ (Math/log (double x)) (Math/log 2.0)))
-
-(defn- tally [m k]
-  (assoc! m k (inc (get m k 0))))
-
-(defn- count-term
-  "The counts with term t and everything under it added: each node by its kind
-  and by its label, and each child by its parent's kind, its slot and its
-  label.  The counts are transients, [nodes labels places filled]."
-  [[nodes labels places filled] t]
-  (let [l (label-of (first t))
-        k (first l)
-        acc [(tally nodes k) (tally labels l) places filled]]
-    (reduce-kv (fn [[nodes labels places filled] i kid]
-                 (count-term [nodes labels (tally places [k i])
-                              (tally filled [k i (label-of (first kid))])]
-                             kid))
-               acc (vec (rest t)))))
-
-(defn grammar
-  "The code's own grammar, as Allamanis and Sutton's idiom mining starts from,
-  fitted to terms: how many bits a label carries as child i of a node of kind
-  k, {:child {[k i label] bits}}; how many it carries given only its kind,
-  {:own {label bits}}; how many nodes of each kind there are, {:nodes {kind
-  n}}; and the bits a child carries on average, :per-node.  A label the
-  grammar all but dictates where it stands, as the vector after a let, carries
-  next to nothing."
-  [terms]
-  (let [[nodes labels places filled]
-        (map persistent! (reduce count-term (repeatedly 4 #(transient {})) terms))
-        bits (fn [[[k i] n]] (log2 (/ (double (places [k i])) n)))
-        child (into {} (map (fn [[key :as e]] [key (bits e)])) filled)
-        weight (reduce + 0 (vals filled))]
-    {:child child
-     :own (into {} (map (fn [[l n]] [l (log2 (/ (double (nodes (first l))) n))])) labels)
-     :nodes nodes
-     :per-node (if (pos? weight)
-                 (/ (reduce + 0.0 (map (fn [[key n]] (* n (child key))) filled)) weight)
-                 0.0)}))
-
-(defn- bits-at
-  "The bits of label l as child i of a node of kind k."
-  [gr k i l]
-  (get (:child gr) [k i (label-of l)] 0.0))
-
 (defn- best-node [{:keys [g ex]} id]
   (second (get ex (eg/find g id))))
 
@@ -356,7 +305,7 @@
   [{:keys [g gr] :as ctx} k i id]
   (let [id (eg/find g id)
         n (best-node ctx id)]
-    (+ (if (eg/source-node? g id n) (bits-at gr k i (first n)) 0.0)
+    (+ (if (eg/source-node? g id n) (grammar/bits gr k i (first n)) 0.0)
        (inner-bits ctx id))))
 
 (defn- inner-bits
@@ -379,7 +328,7 @@
   (case (first p)
     (:hole :var) 0.0
     :class (class-bits ctx k i (second p))
-    (+ (if (::derived (meta p)) 0.0 (bits-at (:gr ctx) k i (first p)))
+    (+ (if (::derived (meta p)) 0.0 (grammar/bits (:gr ctx) k i (first p)))
        (below-bits ctx p))))
 
 (defn- below-bits [ctx p]
@@ -389,7 +338,7 @@
   "The bits of a pattern's concrete nodes: its root by its label's kind alone,
   the rest where they stand."
   [ctx p]
-  (+ (if (::derived (meta p)) 0.0 (get (:own (:gr ctx)) (label-of (first p)) 0.0))
+  (+ (if (::derived (meta p)) 0.0 (grammar/own (:gr ctx) (first p)))
      (below-bits ctx p)))
 
 ;; --- patterns as forms -------------------------------------------------------
@@ -591,7 +540,7 @@
   costs the pattern and, as Stitch counts it, a node per parameter and three
   more for defn, its name and its parameter vector."
   [{:keys [bits arity kind-nodes per-node]} uses]
-  (- (* uses (- bits (log2 (/ (double (max kind-nodes uses)) uses))))
+  (- (* uses (- bits (grammar/log2 (/ (double (max kind-nodes uses)) uses))))
      (+ bits (* (+ arity 3) per-node))))
 
 (defn- site [units u]
@@ -627,12 +576,31 @@
           [taken s'] (takes-children ctx (rest p) (subvec n 1) s)]
       [(into [(eg/find g c)] taken) s'])))
 
+(defn- escapes?
+  "Does substitution s give a parameter code that uses a local the pattern
+  itself binds?  The extracted function could not take that as an argument:
+  the local only exists inside it."
+  [{:keys [g] :as ctx} binder-vars s]
+  (let [declared (set (keep #(some->> (get s %) (eg/find g)) binder-vars))]
+    (boolean
+     (and (seq declared)
+          (some (fn [[i c]]
+                  (and (not (contains? binder-vars i)) (eg/local? g c)
+                       (some declared (class-tree ctx c))))
+                s)))))
+
+(defn- extractable
+  "The ways p matches class c, as takes gives them, that a function could
+  replace: none passing a parameter a local the pattern binds."
+  [ctx {:keys [binder-vars]} p c]
+  (remove #(escapes? ctx binder-vars (second %)) (takes ctx p c {})))
+
 (defn- consumed
   "The classes a match of p at c takes up, one entry per occurrence.  When
-  several nodes of c match, the first does, its variables bound as they must be
-  for the whole of p."
-  [ctx p c]
-  (first (first (takes ctx p c {}))))
+  several nodes of c match, the first a function could replace does, its
+  variables bound as they must be for the whole of p."
+  [ctx o p c]
+  (first (first (extractable ctx o p c))))
 
 (defn- shape
   "A pattern's form, size, arity and index key, or nil when it cannot be a
@@ -642,9 +610,11 @@
         key (pattern-key g p)]
     (when (and key (>= size (:min-size opts)))
       (let [form (pattern-form ctx p)
-            arity (count (remove (binders form) (variables form)))]
+            bound (binders form)
+            arity (count (remove bound (variables form)))]
         (when (and (not (malformed? form)) (<= arity (:max-arity opts)))
           {:pattern form :size size :arity arity :key key
+           :binder-vars (set (filter #(contains? bound (var-symbol %)) (range (count (holes p)))))
            :bits (pattern-bits ctx p)
            :kind-nodes (get (:nodes (:gr ctx)) (ffirst p) 1)
            :per-node (:per-node (:gr ctx))})))))
@@ -654,13 +624,16 @@
   nil if it is not worth naming."
   [{:keys [g] :as ctx} p]
   (when-let [{:keys [key] :as o} (shape ctx p)]
-    (let [matched (filter #(and (pos? (eg/occurrences g %)) (seq (match g p % {})))
-                          (candidate-classes ctx p key))
+    (let [matched (->> (candidate-classes ctx p key)
+                       (filter #(and (pos? (eg/occurrences g %)) (seq (extractable ctx o p %))))
+                       ;; largest first: a use takes up code a smaller match
+                       ;; of the same pattern, inside it, would need
+                       (sort-by (fn [c] [(- (class-size ctx c)) c])))
           uses (reduce + 0 (map #(eg/occurrences g %) matched))]
       (when (and (>= uses 2) (pos? (saving o uses)))
-        (assoc (dissoc o :key)
+        (assoc (dissoc o :key :binder-vars)
                :matched (vec matched)
-               :consumed (into {} (map (fn [m] [m (consumed ctx p m)])) matched))))))
+               :consumed (into {} (map (fn [m] [m (consumed ctx o p m)])) matched))))))
 
 (defn- left
   "How many of c's occurrences are not yet spent."
@@ -677,26 +650,46 @@
         (recur us used (conj out u)))
       out)))
 
-(defn- rescore
-  "A candidate scored on the code not yet spent, or nil if that is no longer
-  worth naming."
+(defn- usable
+  "How many uses of a match are left: as many as every class it takes up still
+  has to give, a class it takes twice giving half as many.  A class only a
+  rewrite made occurs nowhere as written, and limits nothing."
+  [g spent taken]
+  (reduce-kv (fn [n k times]
+               (if (pos? (eg/occurrences g k)) (min n (quot (left g spent k) times)) n))
+             Long/MAX_VALUE (frequencies taken)))
+
+(defn- take-up
+  "spent, {class {unit count}}, with each class in taken spent once more in
+  each of units."
+  [spent taken units]
+  (let [us (frequencies units)]
+    (reduce #(update %1 %2 (fnil (partial merge-with +) {}) us) spent taken)))
+
+(defn- lefts
+  "[[[match units] ...] spent']: the units of the uses left at each of a
+  candidate's matches, largest first, and spent with all of them taken up.
+  Each use takes up the code a smaller match of the pattern, inside it, would
+  need, so overlapping matches, as in a chain, count once."
   [g spent o]
-  (let [live (filter #(pos? (left g spent %)) (:matched o))
-        uses (reduce + 0 (map #(left g spent %) live))
+  (reduce (fn [[out spent] m]
+            (let [taken (get (:consumed o) m)
+                  us (take (usable g spent taken) (live-units g spent m))]
+              (if (seq us)
+                [(conj out [m us]) (take-up spent taken us)]
+                [out spent])))
+          [[] spent] (:matched o)))
+
+(defn- rescore
+  "A candidate scored on the code not yet spent, with what is spent once it
+  is taken, or nil if that is no longer worth naming."
+  [g spent o]
+  (let [[live spent'] (lefts g spent o)
+        uses (reduce + 0 (map (comp count second) live))
         saved (saving o uses)]
     (when (and (>= uses 2) (pos? saved))
-      (assoc o :uses uses :saving saved :live live
-             :live-units (vec (mapcat #(live-units g spent %) live))))))
-
-(defn- spend
-  "spent, {class {unit count}}, with the code a chosen candidate's live matches
-  take up added: each class under a match is spent where the match still occurs."
-  [g spent o]
-  (reduce (fn [spent m]
-            (let [us (frequencies (live-units g spent m))]
-              (reduce #(update %1 %2 (fnil (partial merge-with +) {}) us)
-                      spent (get (:consumed o) m))))
-          spent (:live o)))
+      (assoc o :uses uses :saving saved :spent spent'
+             :live-units (vec (mapcat second live))))))
 
 (defn- reported [units o]
   {:pattern (:pattern o) :size (Math/round (double (:size o))) :arity (:arity o)
@@ -716,7 +709,7 @@
       (if (or (nil? best) (>= (count chosen) top))
         (mapv #(reported units %) chosen)
         (recur (conj chosen best)
-               (spend g spent best)
+               (:spent best)
                (remove #(identical? (:pattern %) (:pattern best)) pool))))))
 
 (def ^:private chunk-size
@@ -760,7 +753,7 @@
         units (vec units)
         terms (unit-terms units)
         g (saturate (unit-graph terms) opts)
-        ctx (assoc (context g opts) :gr (grammar (map second terms)))
+        ctx (assoc (context g opts) :gr (grammar/fit (map second terms)))
         ids (filter #(and (pos? (eg/occurrences g %))
                           (>= (class-size ctx %) (:min-size opts)))
                     (eg/class-ids g))
